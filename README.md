@@ -2,11 +2,11 @@
 
 SIQ 优选商城是一个面向自营零售场景的**单商家实物电商演示系统**。项目包含 PC 商城、移动 H5、运营工作台和原生买家微信小程序，由统一的 Django REST API 提供商品、购物车、试算、订单、优惠券、评价、通知、内容与客服能力。
 
-系统重点不只是完成页面，而是验证一套可恢复的交易闭环：**服务端核价、数据库库存与券约束、订单快照、幂等重试、模拟支付、履约状态机、Outbox 事件投递和运营审计**。Web 与小程序共享业务规则，但分别处理导航、会话、生命周期和异常恢复。
+系统覆盖从试算到收货的交易流程，关键环节包括**服务端核价、库存预占、订单快照、幂等重试、模拟支付、履约状态机、Outbox 事件投递和运营审计**。Web 与小程序共享业务规则，分别处理导航、会话和弱网恢复。
 
-> **当前迭代基线：`3f7d67f` / `iter-i13`（2026-11-19，I13 交易异常恢复与可靠性收口）**
+> **作业交付版本**（2026-11-28）　业务修复 `87505f1`，截图归档 `fe68568`。[商城运行与 Git 提交历史截图](docs/screenshots/homework/README.md)
 >
-> 业务架构对齐基线为 `c323fbc`。I01–I11 的本地业务闭环已实现；Ubuntu 24.04 原生预发、真实微信平台能力与真机、规定负载性能及人工签收仍需分别验收，详见[验收台账](docs/11-readiness-and-acceptance.md)。
+> I01–I11 已实现本地业务流程。I12、I13 已分别签收，最近的迭代标签为 `iter-i13`（`3f7d67f`）。后续作业修复已通过 Windows 本机自动复验，本轮人工签收、微信平台接入与真机、Ubuntu 预发和规定负载测试仍待完成。[验收台账 §29](docs/11-readiness-and-acceptance.md#29-课程作业提交前修复2026-11-28)
 
 ## 目录
 
@@ -30,10 +30,10 @@ SIQ 优选商城是一个面向自营零售场景的**单商家实物电商演�
 | 角色 / 客户端 | 主要入口 | 已实现能力 |
 | --- | --- | --- |
 | 游客 · PC / H5 | `/`、`/products`、`/products/{id}` | 浏览已发布内容与在售商品、搜索筛选、选择规格、游客加购；登录后合并购物车。 |
-| 买家 · PC / H5 | `/cart`、`/checkout`、`/orders` | 地址与优惠券选择、服务端试算、金额变化重新确认、提交结果找回、模拟支付、取消、收货与订单时间线。 |
+| 买家 · PC / H5 | `/cart`、`/checkout`、`/orders` | 选择地址与优惠券，核对服务端报价。券失效时可取消用券并重新确认应付金额。支持下单结果找回、模拟支付、取消和收货。 |
 | 买家 · 账户与服务 | `/account`、`/messages`、`/support` | 资料、地址、券包、评价、站内通知和客服会话；支持未读水位、消息补拉与失败重试。 |
-| 买家 · 原生小程序 | 首页、购物车、我的三个标签页 | 14 个原生页面，覆盖选购、结算、订单恢复、支付查询、评价、地址、消息与客服；支持分享进入和弱网恢复。 |
-| 商品 / 履约 / 营销运营 | `/ops/products`、`/ops/orders`、`/ops/coupons` | 分类树、多规格商品、价格与库存流水、上下架、订单发货、券模板与发放控制。 |
+| 买家 · 原生小程序 | 首页、购物车、我的三个标签页 | 14 个原生页面，覆盖选购、结算、订单恢复、支付查询、评价、地址、消息与客服。支持分享进入，商品列表连续触底按页加载，失败可重试同一页。 |
+| 商品 / 履约 / 营销运营 | `/ops/products`、`/ops/orders`、`/ops/coupons` | 按名称检索商品，刷新后保留关键词。支持分类、多规格商品、价格与库存流水、上下架、发货及券模板管理。 |
 | 内容 / 审核 / 客服运营 | `/ops/cms`、`/ops/reviews`、`/ops/support` | CMS 草稿与发布、定时公告、评价审核、客服分配与回复；所有入口按业务权限显示。 |
 | 权限管理员 / 审计员 | `/ops/access`、`/ops/audits` | 用户角色调整、会话撤销、跨模块历史审计；工作台 `/ops` 只汇总权限内真实待办。 |
 
@@ -165,8 +165,8 @@ sequenceDiagram
 
 ### 客服实时链路
 
-1. 客户端先通过 HTTP 获取一次性 `ws-ticket`，再同时声明 `support.v1` 和 `support.ticket.<票据>`，由服务端选择 `support.v1` 后连接 `/ws/support/{id}/`，不在 URL 中传 access token。
-2. Daphne/Channels 只负责服务端 `message` 和 `closed` 推送；发送、已读、历史查询仍通过 HTTP 完成。
+1. 登录后通过 HTTP 获取绑定当前商城会话的一次性票据。Web 和小程序连接 `/ws/support/{id}/` 时同时声明 `support.v1` 和 `support.ticket.<票据>`，服务端选择 `support.v1`。
+2. Daphne/Channels 在推送 `message`、`closed` 或响应心跳前复核商城会话和当前客服权限。退出、会话过期或改派导致权限失效时，服务端关闭连接。消息发送、已读和历史查询走 HTTP。
 3. 客户端按消息 ID 与游标去重、补拉；断线后重连，并可回退到约 5 秒的增量轮询。
 4. 设置 `SUPPORT_WS_ENABLED=0` 可关闭实时通道，不影响客服基本业务。
 
@@ -201,11 +201,11 @@ siq-mall-platform/
 ├── backend/                    # Django 模块化单体
 │   ├── config/                 # ASGI/WSGI、总路由、dev/test/prod/MariaDB 配置
 │   ├── common/                 # 响应信封、异常、分页、请求 ID、公共基础设施
-│   ├── accounts/               # 注册登录、JWT、Web/mini 会话与撤销
-│   ├── users/                  # Profile、收货地址与默认地址
+│   ├── accounts/               # 注册登录、Profile 模型、JWT、Web/mini 会话与撤销
+│   ├── users/                  # 买家资料与地址接口、地区目录、默认地址
 │   ├── catalog/                # 分类、SPU/SKU、价格、库存与媒体
-│   ├── cart/                   # 游客/会员购物车、选中与合并
-│   ├── orders/                 # 报价、订单、模拟支付、履约、事件扫描
+│   ├── cart/                   # 购物车合并、选中项、结算试算与报价快照
+│   ├── orders/                 # 下单时重新核价、模拟支付、履约与事件扫描
 │   ├── promotions/             # 券模板、领取、占用、核销与释放
 │   ├── reviews/                # 订单项评价、公开评分与审核
 │   ├── content/                # CMS、首页内容块、公告、草稿与发布
@@ -296,7 +296,7 @@ Pop-Location
 
 ### 4. 启动开发进程
 
-可使用仓库脚本同时启动 Django、Vite 和扫描进程：
+先启动 MariaDB 和 Redis，再从仓库根目录执行以下脚本。它会启动 Django、Vite 和订单事件扫描三个进程。
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File deploy\start-dev.ps1
@@ -310,7 +310,7 @@ powershell -ExecutionPolicy Bypass -File deploy\start-dev.ps1
 | Vue / Vite | `frontend` | `npm run dev -- --host 127.0.0.1` |
 | 订单与事件扫描 | `backend` | `.\.venv\Scripts\python.exe manage.py process_order_events --watch` |
 
-首次演示可在 `backend` 执行 `manage.py createsuperuser`，再通过 Django Admin 给独立演示账号分配 `catalog_operator`、`order_operator` 等相应业务组。先创建并上架有库存商品，再用买家账号完成加购、地址、结算与支付；履约账号随后发货，买家确认收货并评价。
+首次演示可在 `backend` 执行 `.\.venv\Scripts\python.exe manage.py createsuperuser`，再通过 Django Admin 给独立演示账号分配 `catalog_operator`、`order_operator` 等相应业务组。先创建并上架有库存商品，再用买家账号完成加购、地址、结算与支付；履约账号随后发货，买家确认收货并评价。
 
 ### 5. 小程序联调
 
@@ -340,7 +340,7 @@ powershell -ExecutionPolicy Bypass -File deploy\start-dev.ps1
 
 | 入口 | 地址 |
 | --- | --- |
-| 商城 / 运营工作台 | [http://127.0.0.1:5173/](http://127.0.0.1:5173/) |
+| 商城 / 运营工作台 | [商城首页](http://127.0.0.1:5173/) · [运营工作台](http://127.0.0.1:5173/ops)（需使用具备相应权限的账号登录） |
 | 服务状态页 | [http://127.0.0.1:5173/status](http://127.0.0.1:5173/status) |
 | 后端健康探针 | [http://127.0.0.1:8000/api/v1/health/](http://127.0.0.1:8000/api/v1/health/) |
 | 开发 Swagger UI | [http://127.0.0.1:8000/api/v1/docs/](http://127.0.0.1:8000/api/v1/docs/) |
@@ -367,7 +367,7 @@ powershell -ExecutionPolicy Bypass -File deploy\start-dev.ps1
 | 领域 | 代表性入口 |
 | --- | --- |
 | 健康与身份 | `health/`、`auth/register/`、`auth/login/`、`auth/logout/`、`users/me/` |
-| 商品与购物车 | `categories/tree/`、`products/`、`carts/items/`、`carts/merge/` |
+| 商品与购物车 | `categories/tree/`、`products/`、`carts/items/`、`carts/merge/`。对 `carts/items/{id}/` 使用 `PATCH` 修改数量或选中状态，使用 `DELETE` 移除该购物车项，两者均提交 `expected_version`。 |
 | 交易与支付演示 | `checkout/quote/`、`orders/`、`payments/`、`orders/{order_no}/receive/` |
 | 地址与优惠券 | `users/me/addresses/`、`coupons/{id}/claim/`、`users/me/coupons/` |
 | 评价、通知与 CMS | `reviews/`、`notifications/`、`notifications/read/`、`cms/home/` |
@@ -388,7 +388,7 @@ powershell -ExecutionPolicy Bypass -File deploy\start-dev.ps1
 
 失败响应保留正确的 HTTP 状态，`code` 为非零业务错误码，`data` 为 `null`，字段错误位于 `errors` 数组。普通列表使用 `page/page_size`，默认 20、最大 100；通知和聊天使用稳定游标，不与页码协议混用。
 
-修改契约后，应同步 serializer、错误常量、OpenAPI、生成类型、客户端与测试：
+修改契约后，同步 serializer、错误常量、客户端与测试。在开发配置和 MariaDB 引擎下生成 OpenAPI，再生成前端类型。当前契约与 CI 使用 `APP_VERSION=1.1.0`。
 
 ```powershell
 Push-Location backend
@@ -425,7 +425,7 @@ node --test qa/acceptance/mini-boundaries.cjs
 .\backend\.venv\Scripts\python.exe qa/windows/smoke.py
 ```
 
-该脚本使用随机端口和临时 MariaDB，并通过本机 Chrome 执行商品、交易、审核、通知、客服和权限链路，不应指向现有业务数据库。
+该脚本在随机端口创建临时 MariaDB。实时客服专项和浏览器联测使用已启动的本机 Redis，并为本轮运行设置独立键前缀。Chrome 走通买家和运营流程后，脚本还会检查超时关单、通知去重，并将数据库备份恢复到隔离库。
 
 ### CI 与验证层次
 
@@ -435,14 +435,14 @@ node --test qa/acceptance/mini-boundaries.cjs
 | MariaDB CI | 地址、库存、购物车、订单、券、评价、通知、内容、客服和交付边界集成测试。 |
 | Frontend CI | ESLint、strict TypeScript、Vitest、生产构建。 |
 | Mini CI | 会话/请求适配测试与报价、订单找回、支付、客服等页面边界测试。 |
-| Windows 隔离冒烟 | 临时 MariaDB/Redis、真实 Chrome、worker 异常补扫、规模读取及 dump/restore 抽查。 |
+| Windows 隔离冒烟 | 临时 MariaDB、本机 Redis、Chrome 实际接收客服推送与轮询回退、订单超时补扫、商品读取及备份恢复抽查。 |
 
 ### 已登记结果与证据边界
 
-- 2026-11-19 前端优化复验：Web lint、typecheck、20 项 Vitest 和生产构建通过；小程序 4 项适配与 9 项边界测试通过。
-- 同次 Windows 隔离冒烟：20 项 MariaDB 专项及完整浏览器业务链路通过，包含订单找回、支付履约、优惠券、评价、通知、CMS、客服、角色与审计。
-- 1000 商品本机串行读取短测 P95 为 0.0630 秒；该结果不是规定并发、数据规模或生产 SLA 结论。
-- 架构对齐基线登记：后端 99 项通过、14 项 MariaDB 专项在 SQLite 跳过，行覆盖率 95.01%；精确环境与历史数据见[验收台账](docs/11-readiness-and-acceptance.md)。
+- 2026-11-28 在 Windows 复验了本轮业务修复。Django 系统检查、Ruff、Black 均通过。SQLite 环境下后端 105 项通过、15 项跳过，行覆盖率为 95.24%。
+- Web 的 ESLint、TypeScript 严格检查、20 项 Vitest 及生产构建均通过。小程序通过 4 项适配测试和 11 项 Node 页面边界测试。
+- 隔离环境通过 21 项 MariaDB 专项和 10 项实时客服专项。Chrome 验证了失效券重新报价、运营搜索刷新、交易恢复、客服实际推送，以及票据接口返回 503 后的轮询收信。[本轮验收记录](docs/11-readiness-and-acceptance.md#29-课程作业提交前修复2026-11-28)
+- 备份恢复后核对了订单、通知、内容版本和客服消息四张表的行数。商品读取短测使用本机串行请求，异机恢复耗时仍待实测。[恢复验收要求](docs/14-native-deployment.md)
 
 性能目标仍需在固定环境下实测：4 核 8GB、10 万商品/30 万 SKU/50 万订单，区分冷热缓存，覆盖 20/50/100/200 并发和规定预热/稳态时长。构建成功、单测通过或本机短测都不能替代性能、真机和人工验收。
 
@@ -490,7 +490,7 @@ node --test qa/acceptance/mini-boundaries.cjs
 | 理解三端页面、视觉与权限 | [06 移动与微信设计](docs/06-mobile-wechat-design.md) · [08 页面与权限](docs/08-product-and-experience-spec.md) |
 | 修改领域规则或联调接口 | [09 规则与数据](docs/09-domain-and-data-spec.md) · [10 API 联调](docs/10-target-api-contract.md) · [OpenAPI](docs/openapi.yaml) |
 | 接手开发或定位任务 | [07 开发交接](docs/07-predevelopment-handoff.md) · [02 迭代计划](docs/02-iteration-plan.md) · [协作约定](AGENTS.md) |
-| 查看验证和人工验收状态 | [11 验收台账](docs/11-readiness-and-acceptance.md) · [12 总验收](docs/12-final-acceptance.md) · [13 独立复验](docs/13-independent-acceptance.md) |
+| 查看验证和人工验收状态 | [11 验收台账](docs/11-readiness-and-acceptance.md) · [12 总验收](docs/12-final-acceptance.md) · [13 独立复验](docs/13-independent-acceptance.md) · [作业一截图](docs/screenshots/homework/README.md) |
 | 了解架构对齐改造 | [15 架构对齐任务书](docs/15-architecture-alignment-task-book.md) |
 | 本地联调与生产发布 | [小程序指南](mini/README.md) · [14 Ubuntu 原生部署](docs/14-native-deployment.md) |
 | 追溯早期设计与验证 | [03 I01 原始登记](docs/03-iteration-01-acceptance.md) · [04 早期工程审查](docs/04-project-review.md) · [05 基础框架复验](docs/05-review-validation-2026-11-06.md) |
