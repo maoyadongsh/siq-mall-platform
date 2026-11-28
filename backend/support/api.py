@@ -361,7 +361,9 @@ class WsTicket(APIView):
     def post(self, request):
         data = body(WsTicketInput, request)
         return success(
-            realtime.issue_ticket(request.user, data["conversation_id"], self.ops)
+            realtime.issue_ticket(
+                request.user, data["conversation_id"], self.ops, request.auth
+            )
         )
 
 

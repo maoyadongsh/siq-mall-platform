@@ -165,7 +165,7 @@ sequenceDiagram
 
 ### 客服实时链路
 
-1. 客户端先通过 HTTP 获取一次性 `ws-ticket`，再以 `support.ticket.<票据>` 子协议连接 `/ws/support/{id}/`，不在 URL 中传 access token。
+1. 客户端先通过 HTTP 获取一次性 `ws-ticket`，再同时声明 `support.v1` 和 `support.ticket.<票据>`，由服务端选择 `support.v1` 后连接 `/ws/support/{id}/`，不在 URL 中传 access token。
 2. Daphne/Channels 只负责服务端 `message` 和 `closed` 推送；发送、已读、历史查询仍通过 HTTP 完成。
 3. 客户端按消息 ID 与游标去重、补拉；断线后重连，并可回退到约 5 秒的增量轮询。
 4. 设置 `SUPPORT_WS_ENABLED=0` 可关闭实时通道，不影响客服基本业务。

@@ -2,11 +2,17 @@ from uuid import uuid4
 
 import pytest
 from asgiref.sync import async_to_sync
+from channels.db import database_sync_to_async
+from channels.layers import get_channel_layer
 from channels.testing import WebsocketCommunicator
 from django.contrib.auth.models import Group, User
 from django.test import override_settings
 from rest_framework.test import APIClient
 
+from django.utils import timezone
+from accounts.models import AuthSession
+from accounts.services import create_session
+from support.models import Conversation
 from config.asgi import application
 from support import realtime
 from support import services as svc
@@ -16,7 +22,8 @@ pytestmark = pytest.mark.django_db(transaction=True)
 
 def client_for(user):
     client = APIClient()
-    client.force_authenticate(user)
+    _, refresh, _ = create_session(user)
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {refresh.access_token}")
     return client
 
 
@@ -106,10 +113,9 @@ def test_consumer_rejects_invalid_ticket_and_accepts_issued_ticket():
         communicator = WebsocketCommunicator(
             application,
             f"/ws/support/{conversation_id}/",
-            subprotocols=[f"support.ticket.{ticket}"],
+            subprotocols=["support.v1", f"support.ticket.{ticket}"],
         )
-        connected, _ = await communicator.connect()
-        assert connected is True
+        assert await communicator.connect() == (True, "support.v1")
         ready = await communicator.receive_json_from()
         await communicator.send_json_to({"type": "ping"})
         pong = await communicator.receive_json_from()
@@ -145,3 +151,64 @@ def test_message_and_close_commit_broadcast_payloads(monkeypatch):
 
     svc.close_conversation(buyer, conversation_id, {"reason": "结束咨询"}, uuid4())
     assert events[-1] == (conversation_id, "closed")
+
+
+def test_consumption_requires_successful_cache_delete(monkeypatch):
+    _, client, conversation = create_conversation()
+    cid = int(conversation["id"])
+    ticket = issue(client, cid).data["data"]["ticket"]
+    assert realtime.consume_ticket(ticket, cid + 1) is None
+    # Model the losing reader with an already returned value and a lost delete.
+    monkeypatch.setattr(realtime.cache, "delete", lambda key: False)
+    assert realtime.consume_ticket(ticket, cid) is None
+
+
+@pytest.mark.parametrize(
+    "change", ["logout", "reassign", "permission", "expire", "version"]
+)
+def test_connected_agent_loses_access_after_authority_changes(change):
+    _, _, conversation = create_conversation()
+    cid = int(conversation["id"])
+    agent = user_with_group("assigned", "support_agent")
+    Conversation.objects.filter(pk=cid).update(assigned_agent=agent)
+    client = client_for(agent)
+    ticket = issue(client, cid, ops=True).data["data"]["ticket"]
+
+    @database_sync_to_async
+    def change_authority():
+        if change == "reassign":
+            Conversation.objects.filter(pk=cid).update(assigned_agent=None)
+        elif change == "permission":
+            agent.groups.clear()
+        elif change == "version":
+            agent.profile.session_version += 1
+            agent.profile.save(update_fields=["session_version"])
+        else:
+            field = "expires_at" if change == "expire" else "revoked_at"
+            AuthSession.objects.filter(user=agent).update(**{field: timezone.now()})
+
+    async def session():
+        socket = WebsocketCommunicator(
+            application,
+            f"/ws/support/{cid}/",
+            subprotocols=["support.v1", f"support.ticket.{ticket}"],
+        )
+        assert await socket.connect() == (True, "support.v1")
+        assert (await socket.receive_json_from())["type"] == "ready"
+        await change_authority()
+        if change == "expire":
+            await socket.send_json_to({"type": "ping"})
+        else:
+            event = (
+                {"type": "chat.closed", "payload": {"type": "closed"}}
+                if change == "logout"
+                else {"type": "chat.message", "payload": {"message": {"body": "test"}}}
+            )
+            await get_channel_layer().group_send(realtime.group_name(cid), event)
+        assert await socket.receive_output() == {
+            "type": "websocket.close",
+            "code": 4403,
+        }
+        await socket.disconnect()
+
+    async_to_sync(session)()

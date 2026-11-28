@@ -65,6 +65,17 @@ const assert = require('node:assert/strict')
     await page.getByRole('link', { name: '返回商品管理' }).click()
     await page.getByRole('button', { name: '上架', exact: true }).click()
     await page.getByText('在售', { exact: true }).waitFor()
+    const searchBox = page.getByPlaceholder('搜索商品名称')
+    await searchBox.fill('测试茶杯')
+    const filtered = page.waitForResponse(r =>
+      new URL(r.url()).pathname.endsWith('/ops/products/') &&
+      new URL(r.url()).searchParams.get('q') === '测试茶杯')
+    await searchBox.press('Enter')
+    assert.equal((await filtered).status(), 200)
+    await page.reload()
+    await page.getByRole('link', { name: '维护商品' }).waitFor()
+    assert.equal(await searchBox.inputValue(), '测试茶杯')
+    console.log('PASS ops product search and reload retain query')
     const shop = await browser.newPage({ viewport: { width: 1440, height: 900 } })
     await shop.goto(origin)
     await shop.getByRole('link', { name: /查看.*规格/ }).click()
@@ -171,6 +182,24 @@ const assert = require('node:assert/strict')
     await shop.getByText('¥0.00', { exact: true }).waitFor()
     await shop.getByText('¥129.00', { exact: true }).last().waitFor()
     console.log('PASS guest cart -> sign in -> merge -> repriced checkout')
+    // Exercise the real unknown-coupon response, then the coupon business conflicts.
+    for (const reason of [null, '已过期', '已被待付款订单占用', '适用商品金额未达门槛']) {
+      if (reason) {
+        await shop.route('**/checkout/quote/', route => route.fulfill({
+          status: 409, json: { code: 60002, message: reason, data: null },
+        }), { times: 1 })
+      }
+      await shop.goto(origin + '/checkout?coupon=99999')
+      const notice = shop.locator('.checkout__notice')
+      await notice.waitFor()
+      if (reason) assert.ok((await notice.innerText()).includes(reason))
+      assert.equal(await shop.getByRole('button', {name: '确认金额并提交订单'}).count(), 0)
+      await shop.getByRole('button', {name: '取消用券并重新试算'}).click()
+      await shop.locator('.checkout__total dd').filter({hasText: /^¥129\.00$/}).waitFor()
+      assert.equal(await shop.getByLabel('结算优惠券').inputValue(), '')
+      assert.equal(new URL(shop.url()).searchParams.has('coupon'), false)
+    }
+    console.log('PASS invalid coupon -> remove -> new quote -> explicit confirmation')
     await shop.route(
       '**/api/v1/orders/',
       async (route) => {
@@ -424,6 +453,10 @@ const assert = require('node:assert/strict')
     await guest.getByRole('link', { name: /查看.*规格/ }).first().waitFor()
     console.log('PASS CMS draft preview -> publish retry -> draft isolation -> unpublish -> product fallback')
 
+    const socketFrames = []
+    shop.on('websocket', ws => ws.on('framereceived', ({payload}) => {
+      if (ws.url().includes('/ws/support/')) socketFrames.push(JSON.parse(String(payload)))
+    }))
     await shop.goto(origin + '/support')
     await shop.getByRole('button', { name: '开始新会话' }).click()
     await shop.getByRole('heading', { name: /客服会话 #/ }).waitFor()
@@ -472,6 +505,22 @@ const assert = require('node:assert/strict')
     await agent.locator('.support-message').filter({ hasText: reply }).waitFor()
     await shop.bringToFront()
     await shop.getByText(reply, { exact: true }).waitFor({ timeout: 15000 })
+    assert.ok(socketFrames.some(frame => frame.type === 'ready'), 'Chrome must complete the websocket handshake')
+    assert.ok(socketFrames.some(frame => frame.type === 'message' && frame.message.body === reply),
+      'The buyer must receive the reply as a WebSocket frame')
+    console.log('PASS Chrome websocket ready and agent reply frame')
+    // Reopen with ticket issuance unavailable to exercise HTTP polling independently.
+    await shop.route('**/conversations/ws-ticket/', route => route.fulfill({
+      status: 503, json: {code: 10000, message: '实时客服未启用', data: null},
+    }))
+    await shop.reload()
+    await shop.getByText(reply, {exact: true}).waitFor()
+    const followUp = '请核对补充回复'
+    await agent.locator('#support-draft').fill(followUp)
+    await agent.getByRole('button', { name: '发送消息' }).click()
+    await shop.getByText(followUp, {exact: true}).waitFor({timeout: 15000})
+    await shop.unroute('**/conversations/ws-ticket/')
+    console.log('PASS ticket unavailable -> buyer receives reply by polling')
     await shop.locator('.support-message').filter({ hasText: question }).getByText('对方已读').waitFor()
 
     await shop.goto(origin + '/messages')

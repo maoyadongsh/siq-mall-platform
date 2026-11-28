@@ -5,20 +5,21 @@ const vm = require('node:vm')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 
-function harness(request, storage = new Map([['siq.mini.user', { id: 'buyer' }]])) {
+function harness(request, storage = new Map([['siq.mini.user', { id: 'buyer' }]]), wxOverrides = {}) {
   let id = 0
   const wx = {
     getStorageSync: k => storage.get(k),
     setStorageSync: (k, v) => storage.set(k, v),
     removeStorageSync: k => storage.delete(k),
     redirectTo() {},
+    ...wxOverrides,
   }
   return name => {
     let page
     const source = path.join(__dirname, '../../mini/pages', name, name + '.js')
     vm.runInNewContext(fs.readFileSync(source, 'utf8'), {
       Page: value => { page = value },
-      wx, setInterval, clearInterval,
+      wx, setInterval, clearInterval, getApp: () => ({globalData: {apiBaseUrl: 'http://localhost/api/v1'}}),
       require: () => ({ request, KEYS: {user:'siq.mini.user'}, uuid: () => 'id-' + ++id }),
     })
     page.setData = changes => Object.assign(page.data, changes)
@@ -199,4 +200,45 @@ test('changing coupon blocks submission until the matching quote arrives', async
   await latest
   await page.submit()
   assert.deepEqual(orders, ['no-discount'])
+})
+
+
+test('product pagination commits only loaded pages and retries a failed page', async () => {
+  const requests = []
+  const page = harness(({path}) => new Promise((resolve, reject) => {
+    requests.push({page: Number(new URL(path, 'http://localhost').searchParams.get('page')), resolve, reject})
+  }))('products')
+  const result = id => ({total_pages: 3, results: [{id, skus: [{price: '1.00'}]}]})
+  const first = page.load()
+  requests[0].resolve(result(1))
+  await first
+  const second = page.onReachBottom()
+  await page.onReachBottom()
+  assert.equal(requests.length, 2)
+  requests[1].reject(new Error('网络中断'))
+  await second
+  assert.equal(page.data.page, 1)
+  const retry = page.onRetry()
+  requests[2].resolve(result(2))
+  await retry
+  const third = page.onReachBottom()
+  requests[3].resolve(result(3))
+  await third
+  await page.onReachBottom()
+  assert.deepEqual(requests.map(r => r.page), [1, 2, 2, 3])
+  assert.deepEqual(Array.from(page.data.rows, r => r.id), [1, 2, 3])
+})
+
+test('mini requests the stable websocket protocol and keeps the ticket out of the URL', async () => {
+  let options
+  const page = harness(async () => ({ticket: 'fixture', path: '/ws/support/1/', heartbeat_seconds: 25}),
+    undefined, {connectSocket(value) {
+      options = value
+      return {onOpen() {}, onMessage() {}, onError() {}, onClose() {}}
+    }})('support')
+  page.data.conversation = {id: '1', status: 'open'}
+  await page.connectSocket()
+  assert.deepEqual(Array.from(options.protocols), ['support.v1', 'support.ticket.fixture'])
+  assert.equal(new URL(options.url).pathname, '/ws/support/1/')
+  assert.ok(!options.url.includes('fixture'))
 })

@@ -7,7 +7,7 @@ import { useUserStore } from '@/stores/user'
 import { useRouter, useRoute } from 'vue-router'
 import { pendingCommand, submitCommand } from '@/api/orders'
 import type { Address, QuoteData } from '@/types/models'
-import { messageOf, statusOf } from '@/utils/errors'
+import { codeOf, messageOf, statusOf } from '@/utils/errors'
 
 type CheckoutCoupon = {
   id: string
@@ -66,6 +66,14 @@ const addresses = ref<Address[]>([]),
   loading = ref(false),
   changes = ref<string[]>([]),
   now = ref(Date.now())
+const canRemoveCoupon = ref(false)
+async function removeCoupon() {
+  coupon.value = ''
+  const query = { ...route.query }
+  delete query.coupon
+  await router.replace({ query })
+  await refresh()
+}
 let generation = 0,
   timer: ReturnType<typeof setInterval> | undefined
 const expired = computed(() =>
@@ -76,6 +84,7 @@ async function refresh() {
   const previous = result.value
   result.value = null
   error.value = ''
+  canRemoveCoupon.value = false
   changes.value = []
   loading.value = true
   try {
@@ -91,12 +100,8 @@ async function refresh() {
     try {
       next = await quote(selected.value, lines, coupon.value || null)
     } catch (e) {
-      if (coupon.value && [404, 409].includes(statusOf(e) ?? 0) && ticket === generation) {
-        const preview = await quote(selected.value, lines)
-        if (ticket === generation) {
-          options.value = preview.available_coupons as CheckoutCoupon[]
-          unavailable.value = preview.unavailable_coupons as CheckoutCoupon[]
-        }
+      if (ticket === generation && coupon.value) {
+        canRemoveCoupon.value = statusOf(e) === 404 || [60002, 60003].includes(codeOf(e) ?? 0)
       }
       throw e
     }
@@ -147,7 +152,7 @@ onUnmounted(() => {
     <header class="checkout__header"><div><p class="catalog__eyebrow">SECURE CHECKOUT</p><h1>结算预览</h1><p>核对收货信息与实时报价，再确认提交订单。</p></div><span><i>1</i> 核对信息 <b /> <i>2</i> 提交订单</span></header>
 
     <div v-if="loading" class="catalog__state" role="status"><span class="catalog__spinner" aria-hidden="true" />正在核对价格与库存…</div>
-    <div v-else-if="error" class="checkout__notice" role="alert"><div><strong>暂时无法完成结算</strong><p>{{ error }}</p></div><button v-if="!recovery" class="catalog-button catalog-button--secondary" :disabled="loading || submitting" @click="refresh">重新试算</button></div>
+    <div v-else-if="error" class="checkout__notice" role="alert"><div><strong>暂时无法完成结算</strong><p>{{ error }}</p></div><button v-if="canRemoveCoupon" class="catalog-button catalog-button--primary" :disabled="loading || submitting" @click="removeCoupon">取消用券并重新试算</button><button v-else-if="!recovery" class="catalog-button catalog-button--secondary" :disabled="loading || submitting" @click="refresh">重新试算</button></div>
     <div v-else-if="!recovery && !addresses.length" class="checkout__empty"><span aria-hidden="true">S</span><h2>先添加一个收货地址</h2><p>地址保存后，即可继续核对配送与应付金额。</p><router-link class="catalog-button catalog-button--primary" to="/account/addresses">管理收货地址</router-link></div>
 
     <div v-if="recovery" class="checkout__recovery" role="status"><div><p class="catalog__eyebrow">SUBMISSION RECOVERY</p><h2>上次提交结果待确认</h2><p>优先找回原订单，避免重复创建。</p></div><button class="catalog-button catalog-button--primary" :disabled="submitting" @click="place">{{ submitting ? '正在核对…' : '找回上次提交的订单' }}</button></div>

@@ -238,7 +238,7 @@ async function connectSocket() {
       return
     }
     heartbeatMs = ticket.heartbeat_seconds * 1000
-    const ws = new WebSocket(socketUrl(ticket), [`support.ticket.${ticket.ticket}`])
+    const ws = new WebSocket(socketUrl(ticket), ['support.v1', `support.ticket.${ticket.ticket}`])
     socket = ws
     ws.onopen = () => {
       if (socket !== ws) return

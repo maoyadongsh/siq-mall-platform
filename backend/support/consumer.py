@@ -3,12 +3,8 @@
 from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
 from django.conf import settings
-from django.contrib.auth import get_user_model
-from django.http import Http404
 
 from . import realtime
-from .models import Conversation
-from .services import authorize
 
 
 def _origin_allowed(scope) -> bool:
@@ -26,7 +22,7 @@ class SupportConsumer(AsyncJsonWebsocketConsumer):
         self.conversation_id = int(self.scope["url_route"]["kwargs"]["pk"])
         self.group = realtime.group_name(self.conversation_id)
         self.joined = False
-        if not settings.SUPPORT_WS_ENABLED:
+        if not settings.SUPPORT_WS_ENABLED or not _origin_allowed(self.scope):
             await self.close(code=4403)
             return
 
@@ -46,36 +42,16 @@ class SupportConsumer(AsyncJsonWebsocketConsumer):
         if not payload:
             await self.close(code=4401)
             return
-        if not _origin_allowed(self.scope):
-            await self.close(code=4403)
-            return
 
-        user = await database_sync_to_async(
-            get_user_model().objects.filter(pk=payload["user_id"], is_active=True).first
-        )()
-        if not user:
-            await self.close(code=4401)
-            return
-        self.user_id = user.pk
-        row = await database_sync_to_async(
-            Conversation.objects.filter(pk=self.conversation_id).first
-        )()
-        if not row:
-            await self.close(code=4404)
-            return
-        try:
-            role = await database_sync_to_async(authorize)(row, user)
-        except Http404:
-            await self.close(code=4403)
-            return
-        expected = "agent" if payload.get("ops") else "buyer"
-        if role != expected:
+        self.identity = payload
+        role = await database_sync_to_async(realtime.current_role)(payload)
+        if not role:
             await self.close(code=4403)
             return
 
         await self.channel_layer.group_add(self.group, self.channel_name)
         self.joined = True
-        await self.accept()
+        await self.accept("support.v1" if "support.v1" in protocols else None)
         await self.send_json(
             {
                 "type": "ready",
@@ -88,7 +64,20 @@ class SupportConsumer(AsyncJsonWebsocketConsumer):
         if getattr(self, "joined", False):
             await self.channel_layer.group_discard(self.group, self.channel_name)
 
+    async def still_authorized(self):
+        if self.joined and await database_sync_to_async(realtime.current_role)(
+            self.identity
+        ):
+            return True
+        if self.joined:
+            await self.channel_layer.group_discard(self.group, self.channel_name)
+            self.joined = False
+            await self.close(code=4403)
+        return False
+
     async def receive_json(self, content, **kwargs):
+        if not await self.still_authorized():
+            return
         if content.get("type") == "ping":
             await self.send_json({"type": "pong"})
             return
@@ -98,9 +87,13 @@ class SupportConsumer(AsyncJsonWebsocketConsumer):
 
     async def chat_message(self, event):
         payload = event["payload"]
-        if payload.get("exclude_user_id") == self.user_id:
+        if (
+            payload.get("exclude_user_id") == self.identity["user_id"]
+            or not await self.still_authorized()
+        ):
             return
         await self.send_json({"type": "message", "message": payload["message"]})
 
     async def chat_closed(self, event):
-        await self.send_json(event["payload"])
+        if await self.still_authorized():
+            await self.send_json(event["payload"])

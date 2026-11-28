@@ -120,6 +120,18 @@ def run_suite(work):
                 "--no-cov",
             ]
         )
+        # Only the realtime suite and demo processes use the prefixed Redis cache.
+        # General test fixtures call cache.clear() and must stay on LocMem.
+        env["SIQ_ACCEPT_REDIS_CACHE"] = "1"
+        django(
+            [
+                "-m",
+                "pytest",
+                "--ds=siq_accept_settings",
+                "support/tests/test_realtime.py",
+                "--no-cov",
+            ]
+        )
         django(["manage.py", "migrate", "--noinput", "--verbosity=0"])
         django(
             [

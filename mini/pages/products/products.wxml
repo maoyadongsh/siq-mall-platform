@@ -14,7 +14,7 @@
     <button class="chip {{sort === 'price_desc' ? 'chip--active' : ''}}" data-value="price_desc" bindtap="onSort">价格降序</button>
   </scroll-view>
 
-  <view wx:if="{{error}}" class="state state--error"><view>{{error}}</view><button class="secondary" bindtap="onSearch">重试</button></view>
+  <view wx:if="{{error}}" class="state state--error"><view>{{error}}</view><button class="secondary" bindtap="onRetry">重试</button></view>
   <view wx:if="{{!loading && !rows.length && !error}}" class="card empty"><view class="empty__mark">S</view><view class="empty__title">没有找到相关商品</view><view class="empty__description">试试其他关键词或排序方式。</view></view>
 
   <view class="product-list">

@@ -126,7 +126,7 @@ Page({
       this.heartbeatMs = ticket.heartbeat_seconds * 1000
       const task = wx.connectSocket({
         url: `${socketBase()}${ticket.path}`,
-        protocols: [`support.ticket.${ticket.ticket}`],
+        protocols: ['support.v1', `support.ticket.${ticket.ticket}`],
       })
       this.socketTask = task
       task.onOpen(() => {

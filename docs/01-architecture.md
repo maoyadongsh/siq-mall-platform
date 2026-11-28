@@ -72,7 +72,7 @@ flowchart LR
 | 试算到成交 | Quote 是有期限的报价；Order 保存金额和快照，数据库约束报价与订单一一对应。重试以账号、购买意图和命令幂等键恢复。 | [订单服务](../backend/orders/services.py) 与 [MariaDB 竞争用例](../backend/orders/tests/test_races.py) |
 | 列表最低价排序 | SKU 调价与商品最低价同步写入。读取路径可直接按商品字段排序，索引选择仍由数据库执行计划决定。 | [商品模型](../backend/catalog/models.py) 与 [10 万商品短测](../qa/windows/scale.py) |
 | 消息中心及运营审计 | 消息按收件人序号固定快照；跨域审计先在数据库筛选、联合排序，分页后取详情。两种列表分别服务持续到达的新消息和按条件回溯历史。 | [通知服务](../backend/notifications/services.py) 与 [审计视图](../backend/audit/api.py) |
-| 客服实时推送 | 一次性 `ws-ticket` 换取连接资格，以子协议 `support.ticket.<票据>` 连接 `/ws/support/{id}/`；服务端推送 `message`/`closed`，发送、已读与历史仍走 HTTP；断线按 `poll_cursor` 补拉 | [消费者](../backend/support/consumer.py) 与 [实时测试](../backend/support/tests/test_realtime.py) |
+| 客服实时推送 | 一次性 `ws-ticket` 换取连接资格，同时声明业务子协议 `support.v1` 和一次性 `support.ticket.<票据>`，协商 `support.v1` 后连接 `/ws/support/{id}/`；服务端推送 `message`/`closed`，发送、已读与历史仍走 HTTP；断线按 `poll_cursor` 补拉 | [消费者](../backend/support/consumer.py) 与 [实时测试](../backend/support/tests/test_realtime.py) |
 
 ## 3. 身份、权限与会话
 

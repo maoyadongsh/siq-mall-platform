@@ -114,7 +114,7 @@ watch(
   () => [props.manage, route.query],
   () => {
     creating.value = false
-    query.value = props.manage ? '' : String(route.query.q || '')
+    query.value = String(route.query.q || '')
     category.value = String(route.query.category || '')
     minPrice.value = String(route.query.min_price || '')
     maxPrice.value = String(route.query.max_price || '')
